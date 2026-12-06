@@ -11,6 +11,9 @@ set -euo pipefail
 #   COMMIT_FORMAT          - Commit categorization format:
 #                            "labels"       (default) - [feature], [bug], [task], [infra], etc.
 #                            "conventional" - feat:, fix:, docs:, refactor:, ci:, chore:, etc.
+#                            "pipe"         - "TYPE | TICKET | description" or "TICKET | description"
+#                                             (e.g. "HOTFIX | PROJ-12 | Fix login"); bare ticket keys
+#                                             are linked too. Conventional prefixes are also understood.
 #                            "none"         - no categorization, flat list
 
 # PREV_TAG may be empty on the very first release (no previous tag exists yet).
@@ -88,6 +91,51 @@ linkify_tickets() {
   echo "${msg}"
 }
 
+# Ticket key regex for bare (unbracketed) keys, used by the "pipe" format.
+# With TICKET_PREFIXES only those projects match; otherwise any upper-case key.
+if [[ -n "${TICKET_PREFIXES}" ]]; then
+  BARE_TICKET_RE="(?:$(echo "${TICKET_PREFIXES}" | tr ' ' '|'))-[0-9]+"
+else
+  BARE_TICKET_RE="[A-Z][A-Z0-9]+-[0-9]+"
+fi
+export BARE_TICKET_RE
+
+# "TYPE | KEY-1 | KEY-2 | description" -> "KEY-1, KEY-2 <em dash> description", keys linked.
+pipe_normalize() {
+  printf '%s' "$1" | perl -CSD -pe '
+    my $re = $ENV{BARE_TICKET_RE};
+    my $base = $ENV{ISSUE_TRACKER_BASE_URL} || "";
+    s/^\s*(feature|feat|improvement|mejora|hotfix|fix|bug|bugfix|task|tarea|infra|infrastructure|devops|ci|revert)\s*\|\s*//i;
+    my @keys;
+    while (s/^\s*($re)\s*\|\s*//i) { push @keys, uc $1 }
+    $_ = join(", ", @keys) . " \x{2014} " . $_ if @keys;
+    if (length $base) {
+      s/(?<![\w\[\/-])($re)(?![\w\]])/"[".uc($1)."](".$base.uc($1).")"/gie;
+    }
+  '
+}
+
+# Category of a "pipe" commit subject: feat, fix, task, infra, revert or other.
+pipe_category() {
+  local msg="$1" head
+  if [[ "${msg}" == *"|"* ]]; then
+    head="$(printf '%s' "${msg%%|*}" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')"
+    case "${head}" in
+      FEATURE|FEAT|IMPROVEMENT|MEJORA) echo feat; return ;;
+      HOTFIX|FIX|BUG|BUGFIX) echo fix; return ;;
+      TASK|TAREA) echo task; return ;;
+      INFRA|INFRASTRUCTURE|DEVOPS|CI) echo infra; return ;;
+      REVERT) echo revert; return ;;
+    esac
+  fi
+  if echo "${msg}" | grep -qEi '^feat(\(.+\))?:'; then echo feat
+  elif echo "${msg}" | grep -qEi '^fix(\(.+\))?:'; then echo fix
+  elif echo "${msg}" | grep -qEi '^(ci|chore|build)(\(.+\))?:'; then echo infra
+  elif echo "${msg}" | grep -qEi '^revert'; then echo revert
+  else echo other
+  fi
+}
+
 # ── Process a single commit line ────────────────────────────────────
 process_line() {
   local line="$1"
@@ -98,6 +146,9 @@ process_line() {
 
   # Link tickets
   msg="$(linkify_tickets "${msg}")"
+  if [[ "${COMMIT_FORMAT}" == "pipe" ]]; then
+    msg="$(pipe_normalize "${msg}")"
+  fi
 
   # Remove category labels (both formats) for cleaner output
   msg="$(echo "${msg}" | sed -E 's/\[(feature|improvement|bug|bugfix|hotfix|task|infra|infrastructure|devops)\]//Ig')"
@@ -110,7 +161,7 @@ process_line() {
 }
 
 # ── Categorize commits ──────────────────────────────────────────────
-feat_lines="" fix_lines="" task_lines="" infra_lines="" docs_lines="" refactor_lines="" other_lines=""
+feat_lines="" fix_lines="" task_lines="" infra_lines="" docs_lines="" refactor_lines="" revert_lines="" other_lines=""
 
 if [[ -n "${changes}" ]]; then
   while IFS= read -r line; do
@@ -146,6 +197,16 @@ if [[ -n "${changes}" ]]; then
           other_lines+="${processed}"$'\n'
         fi
         ;;
+      pipe)
+        case "$(pipe_category "$(echo "${line}" | cut -d' ' -f2-)")" in
+          feat)   feat_lines+="${processed}"$'\n' ;;
+          fix)    fix_lines+="${processed}"$'\n' ;;
+          task)   task_lines+="${processed}"$'\n' ;;
+          infra)  infra_lines+="${processed}"$'\n' ;;
+          revert) revert_lines+="${processed}"$'\n' ;;
+          *)      other_lines+="${processed}"$'\n' ;;
+        esac
+        ;;
       none)
         other_lines+="${processed}"$'\n'
         ;;
@@ -155,7 +216,13 @@ fi
 
 # ── Collect unique tickets ──────────────────────────────────────────
 ALL_TICKETS=""
-if [[ -n "${TICKET_PREFIXES}" ]]; then
+if [[ "${COMMIT_FORMAT}" == "pipe" ]]; then
+  ALL_TICKETS="$(echo "${changes}" | perl -ne '
+    my $re = $ENV{BARE_TICKET_RE};
+    while (/(?<![\w\/-])($re)(?![\w])/gi) { $h{uc $1}=1 }
+    END { print join(" ", sort keys %h); }
+  ' || true)"
+elif [[ -n "${TICKET_PREFIXES}" ]]; then
   PREFIXES_RE="$(echo "${TICKET_PREFIXES}" | tr ' ' '|')"
   ALL_TICKETS="$(echo "${changes}" | perl -ne "
     while (/\\[((${PREFIXES_RE})-[0-9]+)\\]/gi) {
@@ -258,8 +325,8 @@ release_notes_file="$(mktemp)"
         echo ""
       fi
       ;;
-    labels)
-      # Label-based sections
+    labels|pipe)
+      # Label-based sections (also used by the pipe format)
       if [[ -n "$(echo "${feat_lines}" | sed '/^[[:space:]]*$/d')" ]]; then
         echo "### New Features  ($(count_lines "${feat_lines}"))"
         echo ""
@@ -282,6 +349,12 @@ release_notes_file="$(mktemp)"
         echo "### Infrastructure  ($(count_lines "${infra_lines}"))"
         echo ""
         format_section "${infra_lines}"
+        echo ""
+      fi
+      if [[ -n "$(echo "${revert_lines}" | sed '/^[[:space:]]*$/d')" ]]; then
+        echo "### Reverts  ($(count_lines "${revert_lines}"))"
+        echo ""
+        format_section "${revert_lines}"
         echo ""
       fi
       if [[ -n "$(echo "${other_lines}" | sed '/^[[:space:]]*$/d')" ]]; then

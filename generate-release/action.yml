@@ -19,7 +19,7 @@ inputs:
     required: false
     default: ""
   commit_format:
-    description: "Commit categorization format: 'labels' ([feature], [bug], etc.), 'conventional' (feat:, fix:, etc.), or 'none' (flat list)."
+    description: "Commit categorization format: 'labels' ([feature], [bug], etc.), 'conventional' (feat:, fix:, etc.), 'pipe' (TYPE | TICKET | description), or 'none' (flat list)."
     required: false
     default: "labels"
 

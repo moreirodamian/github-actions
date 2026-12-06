@@ -18,11 +18,14 @@ Generates a categorized changelog from git history between two tags and creates 
 |--------|-------------|----------------|
 | `labels` | Categorizes by bracket labels in commit messages | `[feature] Add dark mode`, `[bugfix] Fix login` |
 | `conventional` | Categorizes by Conventional Commits prefixes | `feat: add dark mode`, `fix: resolve login issue` |
+| `pipe` | Categorizes by a leading `TYPE |` segment; leading ticket segments are pulled to the front and bare ticket keys are linked | `HOTFIX | PROJ-12 | Fix login`, `PROJ-13 | Add export` |
 | `none` | No categorization, flat list of all changes | Any format |
 
 **`labels` categories:** `[feature]`/`[improvement]`, `[bug]`/`[bugfix]`/`[hotfix]`, `[task]`, `[infra]`/`[infrastructure]`/`[devops]`
 
 **`conventional` categories:** `feat:`, `fix:`, `docs:`, `refactor:`/`perf:`/`style:`, `ci:`/`chore:`/`build:`
+
+**`pipe` categories:** `FEATURE`/`FEAT`/`IMPROVEMENT`/`MEJORA`, `HOTFIX`/`FIX`/`BUG`/`BUGFIX`, `TASK`/`TAREA`, `INFRA`/`INFRASTRUCTURE`/`DEVOPS`/`CI`, `REVERT` (case-insensitive). Subjects without a type (`PROJ-13 | ...`) go to *Other Changes*; conventional prefixes (`feat:`, `fix:`, `ci:`/`chore:`/`build:`) are also understood. Bare keys (`PROJ-13`, no brackets) are linked and listed; set `ticket_prefixes` so strings like `UTF-8` are not taken for tickets.
 
 ## Outputs
 
